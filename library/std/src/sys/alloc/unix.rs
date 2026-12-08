@@ -28,7 +28,7 @@ pub unsafe fn alloc(layout: Layout) -> *mut u8 {
     // Also see <https://github.com/rust-lang/rust/issues/45955> and
     // <https://github.com/rust-lang/rust/issues/62251#issuecomment-507580914>.
     if plain(layout.align(), layout.size()) {
-        unsafe { libc::malloc(layout.size()) as *mut u8 }
+        unsafe { libc::malloc(cell(layout.size())) as *mut u8 }
     } else {
         // `posix_memalign` returns a non-aligned value if supplied a very
         // large alignment on older versions of Apple's platforms (unknown
@@ -50,7 +50,7 @@ pub unsafe fn alloc(layout: Layout) -> *mut u8 {
 pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
     // See the comment above in `alloc` for why this check looks the way it does.
     if plain(layout.align(), layout.size()) {
-        unsafe { libc::calloc(layout.size(), 1) as *mut u8 }
+        unsafe { libc::calloc(cell(layout.size()), 1) as *mut u8 }
     } else {
         let ptr = unsafe { alloc(layout) };
         if !ptr.is_null() {
@@ -60,10 +60,18 @@ pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
     }
 }
 
+/// The size to ask `malloc` for. Symbian's hybrid heap serves small sizes from slabs of 8, 12, 16, 20, 24, 32, 40
+/// and 48 bytes after a 16-byte header, so 12- and 20-byte cells are only 4-aligned; a multiple of 8 always gets a
+/// slab (or dlmalloc chunk) aligned to 8, as glibc gives (taffy keeps a tag in a calc pointer's low 3 bits).
+#[inline]
+fn cell(size: usize) -> usize {
+    if cfg!(target_os = "symbian") { (size + 7) & !7 } else { size }
+}
+
 /// Whether `malloc` alone gives this alignment.
 #[inline]
 fn plain(align: usize, size: usize) -> bool {
-    // Symbian's heap (RHeap) aligns every cell to 8 = MIN_ALIGN, whatever its size; and the same answer for the
+    // Symbian: `cell` makes every heap cell 8-aligned (= MIN_ALIGN), whatever its size; and the same answer for the
     // old and new size keeps `realloc` and `dealloc` on the allocation's own path.
     align <= MIN_ALIGN && (cfg!(target_os = "symbian") || align <= size)
 }
@@ -81,7 +89,7 @@ pub unsafe fn dealloc(ptr: *mut u8, _layout: Layout) {
 #[inline]
 pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
     if plain(layout.align(), new_size) {
-        unsafe { libc::realloc(ptr as *mut libc::c_void, new_size) as *mut u8 }
+        unsafe { libc::realloc(ptr as *mut libc::c_void, cell(new_size)) as *mut u8 }
     } else {
         unsafe { realloc_fallback(ptr, layout, new_size) }
     }
